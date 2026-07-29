@@ -114,7 +114,7 @@ export async function youtubeApiSearch(
         channelTitle: sn?.channelTitle ?? "",
         channelId: sn?.channelId ?? "",
         publishedAt: sn?.publishedAt ?? null,
-        description: (sn?.description ?? "").slice(0, 500),
+        description: (sn?.description ?? "").slice(0, 800),
         queryUsed: query,
         source: "youtube_api",
       });
@@ -130,12 +130,20 @@ export async function youtubeApiSearch(
   }
 }
 
-/** Длительности пачкой (videos.list = 1 unit). */
-export async function fetchDurations(
+export interface YtVideoMeta {
+  durationSec: number;
+  tags: string[];
+  viewCount: number;
+  likeCount: number;
+  hasCaptions: boolean;
+}
+
+/** Метаданные пачкой: videos.list = 1 unit на до 50 id (длительность + теги + stats). */
+export async function fetchVideoMeta(
   videoIds: string[],
   quotaCfg?: YtQuotaConfig,
-): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
+): Promise<Map<string, YtVideoMeta>> {
+  const out = new Map<string, YtVideoMeta>();
   const key = getEnv().youtubeApiKey;
   if (!key || videoIds.length === 0) return out;
 
@@ -144,27 +152,40 @@ export async function fetchDurations(
     getLogger("footage-scout").info("videos.list skipped — quota budget");
     return out;
   }
-
   try {
     await throttleYtApi(cfg);
     const yt = google.youtube({ version: "v3", auth: key });
     const res = await yt.videos.list({
-      part: ["contentDetails"],
+      part: ["contentDetails", "snippet", "statistics"],
       id: videoIds.slice(0, 50),
     });
     recordYtSpend(YT_COST.videosList, "videosList");
     for (const it of res.data.items ?? []) {
       const id = it.id;
-      const iso = it.contentDetails?.duration;
-      if (!id || !iso) continue;
-      out.set(id, parseIso8601Duration(iso));
+      if (!id) continue;
+      out.set(id, {
+        durationSec: parseIso8601Duration(it.contentDetails?.duration ?? ""),
+        tags: it.snippet?.tags ?? [],
+        viewCount: Number(it.statistics?.viewCount ?? 0),
+        likeCount: Number(it.statistics?.likeCount ?? 0),
+        hasCaptions: it.contentDetails?.caption === "true",
+      });
     }
   } catch (err) {
-    if (isQuotaExceededError(err)) {
-      blockYtQuotaForToday("videos.list quotaExceeded");
-    }
-    getLogger("footage-scout").warn({ err }, "videos.list duration fail");
+    if (isQuotaExceededError(err)) blockYtQuotaForToday("videos.list quotaExceeded");
+    getLogger("footage-scout").warn({ err }, "videos.list meta fail");
   }
+  return out;
+}
+
+/** Обратная совместимость: только длительности. */
+export async function fetchDurations(
+  videoIds: string[],
+  quotaCfg?: YtQuotaConfig,
+): Promise<Map<string, number>> {
+  const meta = await fetchVideoMeta(videoIds, quotaCfg);
+  const out = new Map<string, number>();
+  for (const [k, v] of meta) out.set(k, v.durationSec);
   return out;
 }
 

@@ -53,6 +53,8 @@ export interface TopicRow {
   filter_reason: string | null;
   created_at: string;
   updated_at: string;
+  /** news | edit | quiz — ось evergreen, default news */
+  content_kind?: string;
 }
 
 export interface ScriptPhrase {
@@ -82,6 +84,7 @@ export interface ContentPackRow {
   copyright_warnings_json: string | null;
   model_used: string;
   created_at: string;
+  content_kind?: string;
 }
 
 export interface VideoRow {

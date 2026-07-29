@@ -15,10 +15,12 @@ import { sendTelegramMessage } from "../../telegram/client.js";
 import { chunkTelegram } from "../script-writer/index.js";
 import type { TopicType } from "../script-desk/topic-type.js";
 import { classifyChannel, riskEmoji, type FootageRisk, type FootageSourceKind } from "./channels.js";
+import { reviewFootageWithLlm, type LlmFootageVerdict } from "./llm-review.js";
 import { extractTeamsFromText, planFootageQueries } from "./queries.js";
 import { getYtQuotaStatus } from "./quota.js";
-import { relevanceScore } from "./relevance.js";
-import { fetchDurations, searchYoutubeVideos } from "./youtube.js";
+import { hardPrefilter } from "./relevance.js";
+import { buildTopicVector, semanticRelevance } from "./relevance-semantic.js";
+import { fetchVideoMeta, searchYoutubeVideos } from "./youtube.js";
 
 export interface FootageScoutInput {
   topicId: number;
@@ -48,6 +50,12 @@ export interface FootageCandidate {
   sourceKind: FootageSourceKind;
   queryUsed: string;
   rankScore: number;
+  /** Косинус с темой 0..1 */
+  sem?: number;
+  clipType?: string;
+  usableMoments?: string;
+  rightsNote?: string;
+  llmUsefulness?: number;
 }
 
 export interface FootageScoutResult {
@@ -152,14 +160,17 @@ export function formatFootageMessage(
 
   candidates.slice(0, 8).forEach((c, i) => {
     const ch = c.channelTitle || "канал ?";
+    const semStr = c.sem != null ? ` · sem ${c.sem.toFixed(2)}` : "";
+    const typeStr = c.clipType ? ` · ${c.clipType}` : "";
     lines.push(
-      `${i + 1}. ${riskEmoji(c.risk)} ${c.risk.toUpperCase()} · ${c.sourceKind}`,
+      `${i + 1}. ${riskEmoji(c.risk)} ${c.risk.toUpperCase()} · ${c.sourceKind}${typeStr}${semStr}`,
       `   ${c.title.slice(0, 100)}`,
       `   ${ch} · ${formatDuration(c.durationSec)} · ${c.publishedAt?.slice(0, 10) ?? "дата?"}`,
       `   ${c.riskReason}`,
-      `   ${c.url}`,
-      ``,
     );
+    if (c.usableMoments) lines.push(`   ⏱ ${c.usableMoments.slice(0, 120)}`);
+    if (c.rightsNote) lines.push(`   ⚖ ${c.rightsNote.slice(0, 100)}`);
+    lines.push(`   ${c.url}`, ``);
   });
 
   lines.push(`Запросы: ${queries.slice(0, 4).join(" · ")}`);
@@ -180,6 +191,13 @@ function saveCandidates(
   );
   const tx = db.transaction(() => {
     for (const c of candidates) {
+      const meta = {
+        sem: c.sem,
+        clip_type: c.clipType,
+        usable_moments: c.usableMoments,
+        rights_note: c.rightsNote,
+        llm_usefulness: c.llmUsefulness,
+      };
       ins.run(
         input.contentPackId,
         input.topicId,
@@ -195,7 +213,7 @@ function saveCandidates(
         c.sourceKind,
         c.queryUsed,
         c.rankScore,
-        null,
+        JSON.stringify(meta),
       );
     }
   });
@@ -224,19 +242,11 @@ export async function runFootageScout(opts: {
   ].filter((t, i, a) => a.indexOf(t) === i);
 
   const scriptHint = opts.input.scriptHint;
-  const relCtx = {
-    mainEvent: opts.input.mainEvent,
-    topicTitle: opts.input.topicTitle,
-    heroNames: opts.input.heroNames,
-    speakerNames: opts.input.speakerNames,
-    teams,
-    topicType: String(opts.input.topicType ?? ""),
-    scriptHint,
-  };
   const topicBlob = [
     opts.input.mainEvent,
     opts.input.topicTitle ?? "",
     scriptHint ?? "",
+    ...opts.input.heroNames,
   ].join(" ");
 
   const queries = await planFootageQueries(
@@ -270,26 +280,51 @@ export async function runFootageScout(opts: {
     quotaCfg,
   });
 
-  const durations = await fetchDurations(
+  const meta = await fetchVideoMeta(
     raw.map((r) => r.videoId),
     quotaCfg,
   );
 
-  const candidates: FootageCandidate[] = [];
+  const topicVec = await buildTopicVector({
+    mainEvent: opts.input.mainEvent,
+    topicTitle: opts.input.topicTitle,
+    heroNames: opts.input.heroNames,
+    scriptHint,
+  });
+  const REL_THRESHOLD = config.footage_scout?.rel_threshold ?? 0.78;
+
+  type Scored = FootageCandidate & { sem: number };
+  const scored: Scored[] = [];
   let dropped = 0;
   for (const r of raw) {
-    const rel = relevanceScore(r.title, r.channelTitle, relCtx);
-    if (!rel.ok) {
+    const pre = hardPrefilter(r.title, r.channelTitle, topicBlob);
+    if (pre.drop) {
+      dropped += 1;
+      log.info({ title: r.title.slice(0, 80), reason: pre.reason }, "footage drop");
+      continue;
+    }
+
+    const m = meta.get(r.videoId);
+    const description = r.description || "";
+    const tags = m?.tags ?? [];
+    const sem = await semanticRelevance(topicVec, {
+      title: r.title,
+      description,
+      tags,
+      channelTitle: r.channelTitle,
+    });
+    if (sem < REL_THRESHOLD) {
       dropped += 1;
       log.info(
-        { title: r.title.slice(0, 80), reason: rel.reason },
-        "footage drop irrelevant",
+        { title: r.title.slice(0, 80), sem: Number(sem.toFixed(3)), threshold: REL_THRESHOLD },
+        "footage drop low sem",
       );
       continue;
     }
+
     const cls = classifyChannel(r.channelTitle, r.channelId, r.title);
-    const durationSec = durations.get(r.videoId) ?? null;
-    candidates.push({
+    const durationSec = m?.durationSec ?? null;
+    scored.push({
       videoId: r.videoId,
       url: r.url,
       title: r.title,
@@ -301,20 +336,65 @@ export async function runFootageScout(opts: {
       riskReason: cls.reason,
       sourceKind: cls.kind,
       queryUsed: r.queryUsed,
+      sem,
       rankScore: rankCandidate({
         risk: cls.risk,
         publishedAt: r.publishedAt,
         durationSec,
         title: r.title,
-        relevanceBonus: rel.score,
+        relevanceBonus: sem * 100,
         topicBlob,
       }),
     });
   }
 
-  candidates.sort((a, b) => b.rankScore - a.rankScore);
-  const top = candidates.slice(0, maxN);
-  log.info({ kept: top.length, dropped }, "footage relevance filter");
+  scored.sort((a, b) => b.rankScore - a.rankScore);
+  const preTop = scored.slice(0, 10);
+
+  let verdicts: LlmFootageVerdict[] = [];
+  try {
+    verdicts = await reviewFootageWithLlm(
+      config,
+      topicBlob,
+      preTop.map((c) => ({
+        videoId: c.videoId,
+        title: c.title,
+        description: raw.find((r) => r.videoId === c.videoId)?.description ?? "",
+        tags: meta.get(c.videoId)?.tags ?? [],
+        channelTitle: c.channelTitle,
+        durationSec: c.durationSec,
+      })),
+    );
+  } catch (err) {
+    log.warn({ err }, "llm footage review failed — fallback на эмбеддинг-ранг");
+  }
+
+  const vById = new Map(verdicts.map((v) => [v.videoId, v]));
+  const finalRanked: FootageCandidate[] = [];
+  for (const c of preTop) {
+    const v = vById.get(c.videoId);
+    if (v?.drop) {
+      dropped += 1;
+      log.info({ title: c.title.slice(0, 80), reason: v.reason }, "footage drop llm");
+      continue;
+    }
+    const bump = v ? v.usefulness * 6 : 0;
+    finalRanked.push({
+      ...c,
+      rankScore: c.rankScore + bump,
+      clipType: v?.clip_type,
+      usableMoments: v?.usable_moments,
+      rightsNote: v?.rights_note,
+      llmUsefulness: v?.usefulness,
+    });
+  }
+  finalRanked.sort((a, b) => b.rankScore - a.rankScore);
+
+  const top = finalRanked.slice(0, maxN);
+  log.info(
+    { kept: top.length, dropped, threshold: REL_THRESHOLD, llmVerdicts: verdicts.length },
+    "footage relevance filter",
+  );
 
   try {
     saveCandidates(db, opts.input, top);

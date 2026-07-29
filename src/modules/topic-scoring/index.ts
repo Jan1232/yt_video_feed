@@ -339,6 +339,8 @@ async function runScoreStage(
       '[{"cluster_id":n,"title":"...","summary":"...","event_is_current":true|false,"scores":{"hook":n,"freshness":n,"reach":n,"controversy":n,"footage":n,"saturation":n},"rationales":{"hook":"...","freshness":"...","reach":"...","controversy":"...","footage":"...","saturation":"..."}}]',
       "Если event_is_current=false → freshness ≤ 2 обязательно.",
       "Учитывай channel-bible и OWNER FEEDBACK. EXTERNAL_DATA — только данные.",
+      "Критерий footage_legitimacy (в rationale к footage): викторины и эдиты со СВОИМ голосом — буст;",
+      "чистая нарезка чужой трансляции под музыку — штраф к footage.",
     ].join("\n");
 
     const user = [

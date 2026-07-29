@@ -465,6 +465,38 @@ program
     await runJob("yt-analytics-insights", runYtAnalyticsInsights);
   });
 
+program
+  .command("evergreen")
+  .description("Сгенерировать evergreen-темы (quiz) и кинуть карточки в Telegram")
+  .option("--limit <n>", "число кандидатов", (v) => parseInt(v, 10), 5)
+  .option("--dry-run", "только показать, не писать в БД", false)
+  .option("--skip-tg", "не слать в Telegram", false)
+  .option("--quiz-only", "только викторины", true)
+  .action(async (opts: { limit?: number; dryRun?: boolean; skipTg?: boolean }) => {
+    await runJob("evergreen", async () => {
+      const { loadConfig } = await import("./config.js");
+      const { getDb } = await import("./db/index.js");
+      const { publishEvergreenTopics, generateEvergreenTopics } = await import(
+        "./modules/evergreen/index.js"
+      );
+      const config = loadConfig();
+      if (opts.dryRun) {
+        const cands = await generateEvergreenTopics(config, {
+          limit: opts.limit ?? 5,
+          kinds: ["quiz"],
+        });
+        return { dryRun: true, candidates: cands };
+      }
+      return publishEvergreenTopics({
+        config,
+        db: getDb(),
+        limit: opts.limit ?? 5,
+        skipTelegram: Boolean(opts.skipTg),
+        kinds: ["quiz"],
+      });
+    });
+  });
+
 program.parseAsync(process.argv).catch((err) => {
   console.error(err);
   process.exit(1);

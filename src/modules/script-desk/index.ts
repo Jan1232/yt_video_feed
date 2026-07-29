@@ -170,6 +170,100 @@ export async function runScriptDesk(opts: {
     return { topicId, ok: false, reason: `bad_status:${topic.status}` };
   }
 
+  // Роутинг по content_kind (ось evergreen; news = старый путь)
+  const { parseContentKind } = await import("../content-kind.js");
+  const contentKind = parseContentKind(
+    (topic as TopicRow & { content_kind?: string }).content_kind,
+  );
+
+  if (contentKind === "quiz") {
+    await notify(`🧩 Викторина · тема #${topicId}\n${topic.title.slice(0, 120)}`);
+    const { runQuizDesk, quizPackToScriptJson } = await import("./quiz-desk.js");
+    let seed: Record<string, unknown> | undefined;
+    try {
+      const scores = topic.scores_json ? JSON.parse(topic.scores_json) : null;
+      if (scores?.seed && typeof scores.seed === "object") seed = scores.seed;
+    } catch {
+      /* ignore */
+    }
+    const quiz = await runQuizDesk({
+      topicId,
+      topicTitle: topic.title,
+      summary: topic.summary,
+      seed,
+      config,
+    });
+    if (!quiz.ok || !quiz.pack) {
+      await notify(`⛔ Викторина: ${quiz.reason ?? "fail"}`);
+      return { topicId, ok: false, reason: quiz.reason ?? "quiz_failed" };
+    }
+    const pack = quiz.pack;
+    const scriptJson = quizPackToScriptJson(pack);
+    const copyright = {
+      risk: "green" as const,
+      warnings: [pack.footage_risk_summary],
+    };
+    const info = db
+      .prepare(
+        `INSERT INTO content_packs
+          (topic_id, script_json, titles_json, description, tags_json, pinned_comment, social_post, copyright_warnings_json, model_used, content_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'quiz')`,
+      )
+      .run(
+        topicId,
+        JSON.stringify(scriptJson),
+        JSON.stringify(pack.titles),
+        pack.description,
+        JSON.stringify(pack.tags),
+        pack.pinned_comment,
+        pack.social_post,
+        JSON.stringify(copyright),
+        config.llm.strong_model,
+      );
+    const contentPackId = Number(info.lastInsertRowid);
+    db.prepare(`UPDATE topics SET status = 'produced', updated_at = datetime('now') WHERE id = ?`).run(
+      topicId,
+    );
+
+    if (!opts.skipTelegram) {
+      const text = [
+        `🧩 Контент-пакет · викторина · тема #${topicId}`,
+        `Хук: ${pack.hook}`,
+        `Длительность: ~${pack.duration_sec}с`,
+        `Копирайт: 🟢 ${pack.footage_risk_summary}`,
+        `—— Подсказки ——`,
+        ...pack.clues.map((c, i) => `${i + 1}. ${c}`),
+        `Пауза: ${pack.reveal_pause_sec}с`,
+        `Ответ: ${pack.answer_reveal_text}`,
+        `Fun fact: ${pack.fun_fact}`,
+        `CTA: ${pack.cta}`,
+        `—— Заголовки ——`,
+        ...pack.titles.map((t, i) => `${i + 1}. ${t}`),
+      ].join("\n");
+      for (const ch of chunkTelegram(text, 3900)) {
+        await sendTelegramMessage(ch, { buttons: packFeedbackButtons(contentPackId) });
+      }
+    }
+
+    return {
+      topicId,
+      ok: true,
+      script: {
+        contentPackId,
+        topicId,
+        copyrightRisk: "green",
+        sentToTelegram: !opts.skipTelegram,
+      } as ScriptWriterResult,
+    };
+  }
+
+  if (contentKind === "edit") {
+    await notify(`🎞️ Эдит · тема #${topicId} — desk ещё в скелете (после калибровки футажа)`);
+    const { runEditDesk } = await import("./edit-desk.js");
+    const edit = await runEditDesk({ topicId, topicTitle: topic.title });
+    return { topicId, ok: false, reason: edit.reason ?? "edit_not_ready" };
+  }
+
   await notify(
     [
       `🎬 Сценарный отдел · тема #${topicId}`,

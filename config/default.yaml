@@ -139,6 +139,8 @@ footage_scout:
   safety_margin: 0.4
   max_api_searches_per_run: 3
   min_interval_ms: 2500
+  # Порог косинуса тема↔кандидат (e5). Калибровка 2026-07-30: 157 пар, F1=0.79 @ 0.84
+  rel_threshold: 0.84
   # Без ключа / при исчерпании бюджета — HTML scrape (бесплатно)
 
 

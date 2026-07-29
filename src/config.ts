@@ -125,6 +125,8 @@ const ConfigSchema = z.object({
       max_api_searches_per_run: z.number().default(3),
       /** Мин. пауза между API-вызовами, мс. */
       min_interval_ms: z.number().default(2500),
+      /** Порог косинуса тема↔кандидат (e5-small). Калибровка 2026-07-30: F1≈0.79 @ 0.84 */
+      rel_threshold: z.number().min(0.5).max(0.95).default(0.84),
     })
     .default({
       enabled: true,
@@ -134,6 +136,7 @@ const ConfigSchema = z.object({
       safety_margin: 0.4,
       max_api_searches_per_run: 3,
       min_interval_ms: 2500,
+      rel_threshold: 0.84,
     }),
   yt_analytics: z.object({
     collect_cron: z.string(),
