@@ -1,0 +1,15 @@
+# yt-bot topic-scoring — раз в 4 часа (после news)
+# tg-listen — отдельный systemd user unit предпочтительнее; cron @reboot как fallback
+
+SHELL=/bin/bash
+PATH=/root/.nvm/versions/node/v24.18.0/bin:/usr/bin:/bin
+HOME=/root
+
+# Сбор новостей
+0 */2 * * * cd /var/yt-bot && /root/.nvm/versions/node/v24.18.0/bin/node --import tsx src/cli.ts news >> /var/yt-bot/logs/cron-news.log 2>&1
+
+# Оценка тем + карточки в Telegram
+30 */4 * * * cd /var/yt-bot && /root/.nvm/versions/node/v24.18.0/bin/node --import tsx src/cli.ts score --limit 20 >> /var/yt-bot/logs/cron-score.log 2>&1
+
+# Метрики YouTube (нужен OAuth)
+0 6 * * * cd /var/yt-bot && /root/.nvm/versions/node/v24.18.0/bin/node --import tsx src/cli.ts analytics >> /var/yt-bot/logs/cron-analytics.log 2>&1

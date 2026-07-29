@@ -1,0 +1,17 @@
+node_modules/
+dist/
+data/
+logs/
+.env
+config/local.yaml
+secrets/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+coverage/
+.vitest/
+calib/
+*.log
+oauth-tokens.json
+credentials/

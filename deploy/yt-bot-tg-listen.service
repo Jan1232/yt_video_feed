@@ -1,0 +1,18 @@
+[Unit]
+Description=yt-bot Telegram callback listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/yt-bot
+Environment=NODE_ENV=production
+EnvironmentFile=-/var/yt-bot/.env
+Environment=PATH=/root/.nvm/versions/node/v24.18.0/bin:/usr/bin:/bin
+Environment=HOME=/root
+ExecStart=/root/.nvm/versions/node/v24.18.0/bin/node --import tsx /var/yt-bot/src/cli.ts tg-listen
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
